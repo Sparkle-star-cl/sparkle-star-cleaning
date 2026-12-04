@@ -23,6 +23,64 @@ export default {
     }
 
 
+    if (request.method === "POST" && url.pathname === "/stripe-webhook") {
+      try {
+        if (!env.STRIPE_WEBHOOK_SECRET || !env.STRIPE_SECRET_KEY || !env.RESEND_API_KEY) return json({ error: "Webhook not configured." }, 503);
+        const raw = await request.text();
+        const parts = (request.headers.get("Stripe-Signature") || "").split(",");
+        const timestamp = parts.find(p => p.startsWith("t="))?.slice(2);
+        const signatures = parts.filter(p => p.startsWith("v1=")).map(p => p.slice(3));
+        if (!timestamp || !/^\d+$/.test(timestamp) || Math.abs(Date.now()/1000 - Number(timestamp)) > 300) return json({error:"Invalid signature."},400);
+        const encoder = new TextEncoder();
+        const key = await crypto.subtle.importKey("raw", encoder.encode(env.STRIPE_WEBHOOK_SECRET), {name:"HMAC",hash:"SHA-256"}, false, ["verify"]);
+        let valid = false;
+        for (const signature of signatures) {
+          if (!/^[a-f0-9]{64}$/i.test(signature)) continue;
+          const bytes = Uint8Array.from(signature.match(/../g), h => parseInt(h,16));
+          if (await crypto.subtle.verify("HMAC",key,bytes,encoder.encode(timestamp+"."+raw))) valid = true;
+        }
+        if (!valid) return json({error:"Invalid signature."},400);
+        const event = JSON.parse(raw);
+        if (!["checkout.session.completed","checkout.session.async_payment_succeeded"].includes(event.type)) return json({received:true});
+        const id = event.data?.object?.id;
+        if (!id || !/^cs_[a-zA-Z0-9_]+$/.test(id)) return json({error:"Invalid session."},400);
+        const response = await stripeRequest(env, "/checkout/sessions/"+encodeURIComponent(id), "GET");
+        if (!response.ok) return json({error:"Session verification failed."},502);
+        const session = await response.json();
+        if (session.payment_status !== "paid" || session.mode !== "payment" || !session.metadata?.customer_email || !session.metadata?.customer_name || session.metadata?.thank_you_sent) return json({received:true});
+        const email = session.metadata.customer_email;
+        const firstName = session.metadata.customer_name.trim().split(/\s+/)[0] || "there";
+        const message = `Dear ${firstName},
+
+Thank you for choosing Sparkle Star Cleaning. We are pleased to confirm that your payment has been successfully received.
+
+We truly appreciate your trust in our services and hope you are delighted with the results of your cleaning. It has been a pleasure helping you keep your home fresh, clean and sparkling.
+
+Your satisfaction means a great deal to us, and we look forward to welcoming you back whenever you need us.
+
+Thank you again for supporting our business!
+
+Warm regards,
+
+The Sparkle Star Cleaning Team
+✨ A little sparkle makes all the difference.
+
+www.sparklestarcleaning.co.uk`;
+        const sent = await fetch("https://api.resend.com/emails", {
+          method:"POST",
+          headers:{"Authorization":"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"payment-thank-you/"+id},
+          body:JSON.stringify({from:"Sparkle Star Cleaning <hello@sparklestarcleaning.co.uk>",to:[email],subject:"Thank You for Choosing Sparkle Star Cleaning! ✨",text:message})
+        });
+        if (!sent.ok) return json({error:"Email delivery request failed."},502);
+        const update = new URLSearchParams({"metadata[thank_you_sent]":"true"});
+        const saved = await stripeRequest(env,"/checkout/sessions/"+encodeURIComponent(id),"POST",update);
+        if (!saved.ok) return json({error:"Email status could not be saved."},502);
+        return json({received:true});
+      } catch {
+        return json({error:"Webhook processing failed."},500);
+      }
+    }
+
     if (request.method === "POST" && url.pathname === "/create-booking") {
       try {
         const body = await request.json();
