@@ -1,5 +1,12 @@
 {
-  "name": "sparkle-star-payments",
-  "main": "worker.js",
-  "compatibility_date": "2026-09-14"
+  "name": "sparkle-star-app",
+  "main": "app/entry.mjs",
+  "compatibility_date": "2026-09-14",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sparkle-star-app-db",
+      "database_id": "40b29371-e79a-4cd0-b7fe-d7c165bae460"
+    }
+  ]
 }
