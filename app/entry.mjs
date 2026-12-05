@@ -1,0 +1,1 @@
+export default { async fetch() { return new Response('Sparkle Star Cleaning app is being prepared.', {status:503, headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','Retry-After':'3600'}}); } };
