@@ -1,21 +1,30 @@
-import {slots,quotePence} from './booking.mjs';
+import {slots} from './booking.mjs';
 function requireRole(account,role){if(account?.role!==role||account.approved!==1)throw new Error('Forbidden');}
 function londonParts(epoch){
  const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(epoch*1000));
  const p=Object.fromEntries(parts.map(x=>[x.type,x.value]));
  return [p.year+'-'+p.month+'-'+p.day,p.hour+':'+p.minute];
 }
-export async function requestBooking(db,account,{service,startsAt,minutes}){
+export async function requestBooking(db,account,{service,startsAt,minutes,expectedAmountPence}){
  requireRole(account,'customer');
  if(!Number.isSafeInteger(startsAt)||startsAt%60||startsAt<=Date.now()/1000)throw new Error('Invalid start');
  const [date,time]=londonParts(startsAt);
  if(!slots(date,minutes).includes(time))throw new Error('Outside opening hours');
  const id=crypto.randomUUID();
- const standard=quotePence(service,minutes,false);
- const intro=service==='regular'?quotePence(service,minutes,true):standard;
- // One statement checks prior non-cancelled regular bookings and sets price.
- await db.prepare("INSERT INTO bookings(id,customer_id,service,starts_at,duration_minutes,customer_amount_pence) SELECT ?,?,?,?,?,CASE WHEN ?='regular' AND NOT EXISTS(SELECT 1 FROM bookings WHERE customer_id=? AND service='regular' AND status!='cancelled') THEN ? ELSE ? END").bind(id,account.id,service,startsAt,minutes,service,account.id,intro,standard).run();
- return {id,status:'requested'};
+ if(!['regular','one-off','deep'].includes(service))throw new Error('Manual quote required');
+ if(!Number.isSafeInteger(expectedAmountPence)||expectedAmountPence<1)throw new Error('Confirmed quote required');
+ const t=Math.floor(Date.now()/1000);
+ // Resolve the active price and introductory eligibility in the same statement
+ // that stores the booking. Reject stale quotes instead of silently repricing.
+ const result=await db.prepare(`INSERT INTO bookings(id,customer_id,service,starts_at,duration_minutes,customer_amount_pence)
+ SELECT ?,?,?,?,?,CAST((p.amount_pence*?+30)/60 AS INTEGER)
+ FROM price_versions p
+ WHERE p.service=CASE WHEN ?='regular' AND NOT EXISTS(SELECT 1 FROM bookings WHERE customer_id=? AND service='regular' AND status!='cancelled') THEN 'regular-intro' ELSE ? END
+ AND p.effective_at<=?
+ AND NOT EXISTS(SELECT 1 FROM price_versions x WHERE x.service=p.service AND x.effective_at<=? AND x.effective_at>p.effective_at)
+ AND CAST((p.amount_pence*?+30)/60 AS INTEGER)=?`).bind(id,account.id,service,startsAt,minutes,minutes,service,account.id,service,t,t,minutes,expectedAmountPence).run();
+ if(result.meta.changes!==1)throw new Error('Quote changed or unavailable; refresh and confirm');
+ return {id,status:'requested',amountPence:expectedAmountPence};
 }
 export async function assignCleaner(db,account,bookingId,cleanerId,ratePence){
  requireRole(account,'admin');
