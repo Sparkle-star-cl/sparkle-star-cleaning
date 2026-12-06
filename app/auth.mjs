@@ -24,3 +24,17 @@ export async function revokeSession(db,request){
  if(token)await db.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await hash(token)).run();
  return '__Host-ssc_session=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0';
 }
+
+// Pending cleaners receive a separate onboarding-only session, never a marketplace session.
+export async function issueOnboardingSession(db,accountId){
+ const account=await db.prepare("SELECT id FROM accounts WHERE id=? AND role IN ('customer','cleaner')").bind(accountId).first();
+ if(!account)throw new Error('Account unavailable');
+ const token=btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+ await db.prepare('INSERT INTO onboarding_sessions(token_hash,account_id,expires_at) VALUES(?,?,?)').bind(await hash(token),account.id,Math.floor(Date.now()/1000)+3600).run();
+ return '__Host-ssc_onboarding='+token+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600';
+}
+export async function onboardingAccount(request,db){
+ const token=request.headers.get('Cookie')?.match(/(?:^|;\s*)__Host-ssc_onboarding=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1];
+ if(!token)return null;
+ return db.prepare("SELECT a.id,a.role,a.approved FROM onboarding_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>? AND a.role IN ('customer','cleaner')").bind(await hash(token),Math.floor(Date.now()/1000)).first();
+}
