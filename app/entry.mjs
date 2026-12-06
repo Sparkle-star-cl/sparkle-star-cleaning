@@ -1,3 +1,4 @@
+import {adminPricing} from './admin-pricing.mjs';
 import {authenticatedAccount,bookingForAccount} from './access.mjs';
 import {dashboard} from './dashboard.mjs';
 import {registrationStatus} from './registration.mjs';
@@ -10,9 +11,10 @@ export default {async fetch(request,env){
  if(env.APP_PREVIEW_ENABLED!=='true')return new Response('Sparkle Star Cleaning app is being prepared.',{status:503,headers:{...headers,'Retry-After':'3600'}});
  try{
  const path=new URL(request.url).pathname;
- if(request.method!=='GET')return reply({error:'Method not allowed'},405);
  const account=await authenticatedAccount(request,env.DB);
  if(!account)return reply({error:'Sign-in required'},401);
+ if(path==='/admin/pricing')return adminPricing(request,env.DB,account);
+ if(request.method!=='GET')return reply({error:'Method not allowed'},405);
  if(path==='/'||path==='/dashboard')return dashboard(account);
  if(path==='/api/registration/status')return reply(await registrationStatus(env.DB,account.id));
  const detail=path.match(/^\/api\/bookings\/([a-zA-Z0-9-]{1,80})\/(messages|ratings)$/);
